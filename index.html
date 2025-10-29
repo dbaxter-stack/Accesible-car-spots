@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Accessible Parking Map (Local-Friendly)</title>
+
+  <!-- Leaflet CSS via cdnjs -->
+  <link id="leaflet-css" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" integrity="sha512-ozr4s8zU8mJvG8iv8kCJDyZ3U8kI+3eFv1p1T8y5u9d5hRkQvWl1gQ1yQm3k7q8y2qfZbMZ9C1FRCn8l9dQKQw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+  <link id="cluster-css" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/MarkerCluster.css" />
+  <link id="cluster-default-css" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/MarkerCluster.Default.css" />
+
+  <style>
+    html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+    #app { height: 100%; display: grid; grid-template-columns: 340px 1fr; }
+    #map { height: 100%; min-height: 600px; }
+    aside { padding: 12px; border-right: 1px solid #eee; overflow:auto }
+    h1 { font-size: 18px; margin: 8px 0; }
+    .hint { color:#666; font-size:12px }
+    fieldset { border:1px solid #ddd; border-radius:10px; padding:10px; margin:12px 0 }
+    label { display:block; margin:8px 0 4px }
+    input, select, textarea, button { width:100%; padding:8px; border:1px solid #ccc; border-radius:8px }
+    .legend .chip { display:inline-block; padding:4px 8px; border-radius:999px; font-size:12px; margin:2px 4px 0 0 }
+    .chip.blue { background:#e6f0ff }
+    .chip.yellow { background:#fff3cd }
+    .chip.green { background:#e6f4ea }
+    .btn { cursor:pointer; }
+    .btn.primary { background:#0ea5e9; color:white; border:none }
+    .copy { display:flex; gap:8px; align-items:center }
+    .attribution { font-size:11px; color:#666; margin-top:12px }
+    @media (max-width: 800px) { #app { grid-template-columns: 1fr; } aside { border-right:none; border-bottom:1px solid #eee } }
+    .warn { background:#fff3cd; border:1px solid #eed; padding:8px; border-radius:8px; font-size:12px; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <h1>Accessible Parking (Local-Friendly)</h1>
+    <div class="legend">
+      <span class="chip blue">Approved</span>
+      <span class="chip yellow">Pending (optional)</span>
+      <span class="chip green">Kerb ramp</span>
+    </div>
+
+    <fieldset>
+      <legend>Filters</legend>
+      <label>Type
+        <select id="typeFilter">
+          <option value="">Any</option>
+          <option value="on_street">On-street</option>
+          <option value="off_street">Off-street</option>
+        </select>
+      </label>
+      <label style="display:flex; gap:8px; align-items:center">
+        <input type="checkbox" id="rampFilter" /> Kerb ramp present
+      </label>
+      <button id="applyFilters" class="btn">Apply Filters</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Add a spot</legend>
+      <p class="hint">1) Click the map to set coordinates. 2) Click the button below to open the Google Form and paste them.</p>
+      <div class="copy">
+        <input id="coords" type="text" readonly placeholder="Click map to set lat,lng" aria-label="Coordinates" />
+        <button id="copyBtn" class="btn">Copy</button>
+      </div>
+      <!-- Hardcode the form link so it still opens even if JS fails -->
+      <a id="formBtn" class="btn primary" href="https://forms.gle/xxwUjrgSSnnN5Cxh8" target="_blank" rel="noopener">Open Google Form</a>
+      <p class="hint">Submissions go to a Google Sheet. After you mark a row as <code>approved</code>, it appears on the map.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Troubleshooting</legend>
+      <div class="warn">If the map is blank when opening this file directly (file://), try using a tiny local server:<br>
+        <code>python -m http.server 8000</code> → open <code>http://localhost:8000/</code></div>
+    </fieldset>
+
+    <div class="attribution">Map data © OpenStreetMap contributors.</div>
+  </aside>
+  <div id="map" role="region" aria-label="Map of accessible parking spots"></div>
+</div>
+
+<!-- Primary JS sources: Leaflet + MarkerCluster via cdnjs -->
+<script id="leaflet-js" src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js" integrity="sha512-5o9u3u7t3pD4P0pH8H2w2x8Y7iS1YwXv2k1Gz3yq6vO800s0Y1gA2mUKg9b0GQd4oZxqGkYxZ2nHn2X6r7OQ4w==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script id="cluster-js" src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/leaflet.markercluster.js" integrity="sha512-pwqJ9pQ1yO7mJgX3H6cSew9HcYvVgK2qVw5hB8qkHjH1Gk8r6mXwR1r8YtG9v3wq1y6pS0vQfO1T3c9H6wCkVg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+
+<script>
+  // ---------------- CONFIG ----------------
+  const GOOGLE_FORM_URL = "https://forms.gle/xxwUjrgSSnnN5Cxh8";
+  const SPOTS_JSON_URL = "https://script.google.com/macros/s/AKfycbww-3P1gg5RYMMWQE7z25W_EcPCBvr6AoAEfXn86OJfcCF2bVfR9HtZU8EXt3al_y16yg/exec";
+  const INITIAL_CENTER  = { lat: -37.8136, lng: 144.9631 };
+  const INITIAL_ZOOM    = 13;
+  const SHOW_PENDING_PUBLICLY = false;
+
+  // If Leaflet failed to load from cdnjs, try unpkg as a fallback
+  (function fallbackIfNeeded() {
+    function ensure() {
+      if (typeof L === 'undefined') {
+        var s1 = document.createElement('script');
+        s1.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+        document.body.appendChild(s1);
+        var s2 = document.createElement('script');
+        s2.src = "https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js";
+        document.body.appendChild(s2);
+        var c1 = document.getElementById('leaflet-css');
+        if (c1) {
+          var alt = document.createElement('link');
+          alt.rel = 'stylesheet';
+          alt.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+          document.head.appendChild(alt);
+        }
+      }
+    }
+    // give cdnjs a brief moment to load, then test
+    setTimeout(ensure, 800);
+  })();
+
+  window.addEventListener('load', () => {
+    function initWhenReady() {
+      if (typeof L === 'undefined') {
+        // try again shortly if fallback is still loading
+        return setTimeout(initWhenReady, 400);
+      }
+
+      // Build map
+      const map = L.map('map', { zoomControl: true, attributionControl: true })
+                   .setView([INITIAL_CENTER.lat, INITIAL_CENTER.lng], INITIAL_ZOOM);
+
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap contributors'
+      }).addTo(map);
+
+      setTimeout(() => map.invalidateSize(), 0);
+
+      // Cluster group (guard in case cluster script is blocked)
+      let markers;
+      try {
+        markers = L.markerClusterGroup();
+        map.addLayer(markers);
+      } catch (e) {
+        console.warn('MarkerCluster unavailable; falling back to plain markers.');
+        markers = {
+          addLayer: (m) => m.addTo(map),
+          clearLayers: () => {},
+        };
+      }
+
+      const state = { all: [], filtered: [] };
+
+      const blueIcon = new L.Icon({
+        iconUrl: 'https://maps.gstatic.com/mapfiles/ms2/micons/blue-dot.png',
+        iconSize: [32, 32], iconAnchor: [16, 32]
+      });
+      const yellowIcon = new L.Icon({
+        iconUrl: 'https://maps.gstatic.com/mapfiles/ms2/micons/yellow-dot.png',
+        iconSize: [32, 32], iconAnchor: [16, 32]
+      });
+
+      async function loadSpots() {
+        try {
+          const resp = await fetch(SPOTS_JSON_URL, { cache: 'no-cache' });
+          const data = await resp.json();
+          state.all = Array.isArray(data) ? data : [];
+        } catch (e) {
+          console.warn('Could not load spots feed. Map will still display.', e);
+          state.all = []; // still show base map
+        }
+        render();
+      }
+
+      function render() {
+        try { markers.clearLayers(); } catch(_) {}
+
+        const typeFilter = document.getElementById('typeFilter').value;
+        const rampFilter = document.getElementById('rampFilter').checked;
+
+        state.filtered = state.all.filter(s => {
+          const approvedOrAllowed = s.status === 'approved' || (SHOW_PENDING_PUBLICLY && s.status === 'pending');
+          if (!approvedOrAllowed) return false;
+          if (typeFilter && s.type !== typeFilter) return false;
+          if (rampFilter && !(s.features && s.features.kerb_ramp === true)) return false;
+          return true;
+        });
+
+        state.filtered.forEach((spot) => {
+          if (!spot.location) return;
+          const { lat, lng } = spot.location;
+          if (typeof lat !== 'number' || typeof lng !== 'number') return;
+
+          const icon = spot.status === 'approved' ? blueIcon : yellowIcon;
+          const m = L.marker([lat, lng], { icon, title: 'Accessible spot' });
+          const ramp = spot.features && spot.features.kerb_ramp ? 'Yes' : 'No';
+          const status = (spot.status || 'pending');
+          const type = (spot.type || 'on_street').replace('_', '-');
+          const photo = spot.photo_url ? `<div style="margin-top:8px"><img src="${spot.photo_url}" alt="Spot photo" style="max-width:100%; border-radius:10px"/></div>` : '';
+          const notes = spot.notes ? escapeHtml(spot.notes) : '';
+
+          m.bindPopup(`
+            <div style="font-family:system-ui; max-width:260px">
+              <div style="display:flex; gap:8px; align-items:center">
+                <strong>${type}</strong>
+                <span style="font-size:12px; opacity:.7">(${status})</span>
+              </div>
+              <div style="margin-top:4px; font-size:14px">Kerb ramp: <strong>${ramp}</strong></div>
+              ${notes ? `<div style="margin-top:6px">${notes}</div>` : ''}
+              ${photo}
+              <div style="margin-top:8px; font-size:12px; opacity:.7">Crowd-sourced. Always follow on-site signage.</div>
+            </div>
+          `);
+
+          try { markers.addLayer(m); } catch { m.addTo(map); }
+        });
+      }
+
+      document.getElementById('applyFilters').addEventListener('click', render);
+
+      map.on('click', (e) => {
+        const lat = e.latlng.lat.toFixed(6);
+        const lng = e.latlng.lng.toFixed(6);
+        document.getElementById('coords').value = `${lat},${lng}`;
+      });
+
+      document.getElementById('copyBtn').addEventListener('click', async () => {
+        const v = document.getElementById('coords').value;
+        if (!v) { alert('Click the map first to set coordinates.'); return; }
+        try { await navigator.clipboard.writeText(v); } catch (_) {}
+      });
+
+      // Also set the href via JS in case you change GOOGLE_FORM_URL later
+      try { document.getElementById('formBtn').href = GOOGLE_FORM_URL; } catch (_) {}
+
+      function escapeHtml(str = '') {
+        return str
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;')
+          .replaceAll("'", '&#039;');
+      }
+
+      loadSpots();
+    }
+
+    initWhenReady();
+  });
+</script>
+</body>
+</html>

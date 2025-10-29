@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Accessible Parking Map (Free: Leaflet + Google Form)</title>
+
+  <!-- Leaflet CSS via cdnjs (robust on corporate networks) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" integrity="sha512-ozr4s8zU8mJvG8iv8kCJDyZ3U8kI+3eFv1p1T8y5u9d5hRkQvWl1gQ1yQm3k7q8y2qfZbMZ9C1FRCn8l9dQKQw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+  <!-- MarkerCluster CSS -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/MarkerCluster.css" integrity="sha512-eewv2qQwTUXx1iWJZz5Jxw4z4g5fC1e9vWJ0/0G9XLkFQ6n1k0d9pGv4mTgV9i6l4L5lYw3zVb9tVxJt8S7yPg==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/MarkerCluster.Default.css" integrity="sha512-e/HtOfju2hE8Jm3Cz9sQ2o1aR+h1p6p1h9M8qGQv4o9i0C6/6Hj4X6lVw1a9rj5QqU7bqgq5r3p3K8Qn4JbQJw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+
+  <style>
+    /* Height chain so the map renders reliably */
+    html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+    #app { height: 100%; display: grid; grid-template-columns: 340px 1fr; }
+    #map { height: 100%; min-height: 600px; }
+
+    aside { padding: 12px; border-right: 1px solid #eee; overflow:auto }
+    h1 { font-size: 18px; margin: 8px 0; }
+    .hint { color:#666; font-size:12px }
+    fieldset { border:1px solid #ddd; border-radius:10px; padding:10px; margin:12px 0 }
+    label { display:block; margin:8px 0 4px }
+    input, select, textarea, button { width:100%; padding:8px; border:1px solid #ccc; border-radius:8px }
+    .legend .chip { display:inline-block; padding:4px 8px; border-radius:999px; font-size:12px; margin:2px 4px 0 0 }
+    .chip.blue { background:#e6f0ff }
+    .chip.yellow { background:#fff3cd }
+    .chip.green { background:#e6f4ea }
+    .btn { cursor:pointer; }
+    .btn.primary { background:#0ea5e9; color:white; border:none }
+    .copy { display:flex; gap:8px; align-items:center }
+    .attribution { font-size:11px; color:#666; margin-top:12px }
+    @media (max-width: 800px) { #app { grid-template-columns: 1fr; } aside { border-right:none; border-bottom:1px solid #eee } }
+  </style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <h1>Accessible Parking (Leaflet + Google Form)</h1>
+    <div class="legend">
+      <span class="chip blue">Approved</span>
+      <span class="chip yellow">Pending (optional)</span>
+      <span class="chip green">Kerb ramp</span>
+    </div>
+
+    <fieldset>
+      <legend>Filters</legend>
+      <label>Type
+        <select id="typeFilter">
+          <option value="">Any</option>
+          <option value="on_street">On-street</option>
+          <option value="off_street">Off-street</option>
+        </select>
+      </label>
+      <label style="display:flex; gap:8px; align-items:center">
+        <input type="checkbox" id="rampFilter" /> Kerb ramp present
+      </label>
+      <button id="applyFilters" class="btn">Apply Filters</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Add a spot (free flow)</legend>
+      <p class="hint">1) Click the map to copy coordinates. 2) Click the button below to open the Google Form and paste them.</p>
+      <div class="copy">
+        <input id="coords" type="text" readonly placeholder="Click map to set lat,lng" aria-label="Coordinates" />
+        <button id="copyBtn" class="btn">Copy</button>
+      </div>
+      <a id="formBtn" class="btn primary" href="#" target="_blank" rel="noopener">Open Google Form</a>
+      <p class="hint">Your submission goes to a Google Sheet. After you (or a moderator) mark it approved, it appears on this map.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>About</legend>
+      <p class="hint">Free stack: Leaflet, OpenStreetMap tiles, Google Apps Script JSON feed, and a Google Form for submissions.</p>
+    </fieldset>
+
+    <div class="attribution">Map data © OpenStreetMap contributors. Tiles by OSM. Built with Leaflet.</div>
+  </aside>
+  <div id="map" role="region" aria-label="Map of accessible parking spots"></div>
+</div>
+
+<!-- JS: Leaflet + MarkerCluster via cdnjs -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js" integrity="sha512-5o9u3u7t3pD4P0pH8H2w2x8Y7iS1YwXv2k1Gz3yq6vO800s0Y1gA2mUKg9b0GQd4oZxqGkYxZ2nHn2X6r7OQ4w==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/leaflet.markercluster.js" integrity="sha512-pwqJ9pQ1yO7mJgX3H6cSew9HcYvVgK2qVw5hB8qkHjH1Gk8r6mXwR1r8YtG9v3wq1y6pS0vQfO1T3c9H6wCkVg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+
+<script>
+  // ---------------- CONFIG ----------------
+  // 1) Set your public Google Form URL here
+  const GOOGLE_FORM_URL = "https://docs.google.com/forms/d/e/REPLACE_WITH_YOUR_FORM_ID/viewform";
+
+  // 2) Set your public JSON endpoint (Apps Script 'web app' or published Sheet → Apps Script).
+  //    Expected shape: [{ id, location:{lat,lng}, status, type, features:{kerb_ramp}, notes, photo_url }, ...]
+  const SPOTS_JSON_URL = "https://script.google.com/macros/s/AKfycbww-3P1gg5RYMMWQE7z25W_EcPCBvr6AoAEfXn86OJfcCF2bVfR9HtZU8EXt3al_y16yg/exec";
+
+  // 3) Initial map center
+  const INITIAL_CENTER = { lat: -37.8136, lng: 144.9631 }; // Melbourne
+  const INITIAL_ZOOM = 13;
+
+  // 4) Whether to show pending markers publicly (yellow). If false, only approved appear (blue).
+  const SHOW_PENDING_PUBLICLY = false;
+
+  // Wait for the page to fully lay out, then init map
+  window.addEventListener('load', () => {
+    const map = L.map('map', { zoomControl: true, attributionControl: true }).setView([INITIAL_CENTER.lat, INITIAL_CENTER.lng], INITIAL_ZOOM);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(map);
+
+    // Invalidate size in case container height changed during load
+    setTimeout(() => map.invalidateSize(), 0);
+
+    const markers = L.markerClusterGroup();
+    map.addLayer(markers);
+
+    const state = { all: [], filtered: [] };
+
+    // Icons
+    const blueIcon = new L.Icon({
+      iconUrl: 'https://maps.gstatic.com/mapfiles/ms2/micons/blue-dot.png',
+      iconSize: [32, 32], iconAnchor: [16, 32]
+    });
+    const yellowIcon = new L.Icon({
+      iconUrl: 'https://maps.gstatic.com/mapfiles/ms2/micons/yellow-dot.png',
+      iconSize: [32, 32], iconAnchor: [16, 32]
+    });
+
+    // Load spots
+    async function loadSpots() {
+      try {
+        const resp = await fetch(SPOTS_JSON_URL, { cache: 'no-cache' });
+        const data = await resp.json();
+        state.all = Array.isArray(data) ? data : [];
+        render();
+      } catch (e) {
+        console.error(e);
+        alert('Failed to load spots. Check your SPOTS_JSON_URL.');
+      }
+    }
+
+    function render() {
+      markers.clearLayers();
+
+      // Filters
+      const typeFilter = document.getElementById('typeFilter').value;
+      const rampFilter = document.getElementById('rampFilter').checked;
+
+      state.filtered = state.all.filter(s => {
+        const approvedOrAllowed = s.status === 'approved' || (SHOW_PENDING_PUBLICLY && s.status === 'pending');
+        if (!approvedOrAllowed) return false;
+        if (typeFilter && s.type !== typeFilter) return false;
+        if (rampFilter && !(s.features && s.features.kerb_ramp === true)) return false;
+        return true;
+      });
+
+      state.filtered.forEach((spot) => {
+        if (!spot.location) return;
+        const { lat, lng } = spot.location;
+        if (typeof lat !== 'number' || typeof lng !== 'number') return;
+
+        const icon = spot.status === 'approved' ? blueIcon : yellowIcon;
+        const m = L.marker([lat, lng], { icon, title: 'Accessible spot' });
+        const ramp = spot.features && spot.features.kerb_ramp ? 'Yes' : 'No';
+        const status = (spot.status || 'pending');
+        const type = (spot.type || 'on_street').replace('_', '-');
+        const photo = spot.photo_url ? `<div style="margin-top:8px"><img src="${spot.photo_url}" alt="Spot photo" style="max-width:100%; border-radius:10px"/></div>` : '';
+        const notes = spot.notes ? escapeHtml(spot.notes) : '';
+
+        m.bindPopup(`
+          <div style="font-family:system-ui; max-width:260px">
+            <div style="display:flex; gap:8px; align-items:center">
+              <strong>${type}</strong>
+              <span style="font-size:12px; opacity:.7">(${status})</span>
+            </div>
+            <div style="margin-top:4px; font-size:14px">Kerb ramp: <strong>${ramp}</strong></div>
+            ${notes ? `<div style="margin-top:6px">${notes}</div>` : ''}
+            ${photo}
+            <div style="margin-top:8px; font-size:12px; opacity:.7">Crowd-sourced. Always follow on-site signage.</div>
+          </div>
+        `);
+
+        markers.addLayer(m);
+      });
+    }
+
+    document.getElementById('applyFilters').addEventListener('click', render);
+
+    // Click to get coordinates for the form
+    map.on('click', (e) => {
+      const lat = e.latlng.lat.toFixed(6);
+      const lng = e.latlng.lng.toFixed(6);
+      const txt = `${lat},${lng}`;
+      document.getElementById('coords').value = txt;
+    });
+
+    // Copy coords to clipboard
+    document.getElementById('copyBtn').addEventListener('click', async () => {
+      const v = document.getElementById('coords').value;
+      if (!v) { alert('Click the map first to set coordinates.'); return; }
+      try { await navigator.clipboard.writeText(v); } catch (_) {}
+    });
+
+    // Link the button to your Google Form
+    document.getElementById('formBtn').href = GOOGLE_FORM_URL;
+
+    // Utilities
+    function escapeHtml(str = '') {
+      return str
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#039;');
+    }
+
+    // Kick things off
+    loadSpots();
+  });
+</script>
+</body>
+</html>
